@@ -4,6 +4,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 
 const sequelize = require('./config/database');
 const productRoutes = require('./routes/productRoutes');
+const pageRoutes = require('./routes/pageRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -18,6 +19,9 @@ app.get('/', (req, res) => {
 
 // Product API routes
 app.use('/api/products', productRoutes);
+
+// Mobile-friendly product web page route
+app.use('/p', pageRoutes);
 
 // Connect to MySQL, create tables if needed, then start the server
 async function startServer() {

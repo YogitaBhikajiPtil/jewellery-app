@@ -1,6 +1,8 @@
 const express = require('express');
+const QRCode = require('qrcode');
 const { ValidationError } = require('sequelize');
 const Product = require('../models/Product');
+const { parsePositiveIntId, getProductPublicUrl } = require('../utils/productHelper');
 
 const router = express.Router();
 
@@ -33,11 +35,39 @@ router.post('/', async (req, res) => {
   }
 });
 
+// GET /api/products/:id/qr - Return a PNG QR code image for the product page
+router.get('/:id/qr', async (req, res) => {
+  try {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: 'Product ID must be a positive whole number' });
+    }
+
+    const product = await Product.findByPk(id);
+    if (!product) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+
+    const productUrl = getProductPublicUrl(product.id);
+    const qrBuffer = await QRCode.toBuffer(productUrl, {
+      type: 'png',
+      width: 300,
+      margin: 2,
+    });
+
+    res.set('Content-Type', 'image/png');
+    return res.send(qrBuffer);
+  } catch (error) {
+    console.error('Error generating QR code:', error);
+    return res.status(500).json({ error: 'Something went wrong while generating the QR code' });
+  }
+});
+
 // GET /api/products/:id - Get a single product by its ID
 router.get('/:id', async (req, res) => {
   try {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
       return res.status(400).json({ error: 'Product ID must be a positive whole number' });
     }
 
