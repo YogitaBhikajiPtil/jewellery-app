@@ -1,0 +1,7 @@
+# Ignore environment variables (keeps passwords secret)
+.env
+**/.env
+
+# Ignore installed packages
+node_modules/
+**/node_modules/

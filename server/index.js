@@ -1,0 +1,40 @@
+const path = require('path');
+const express = require('express');
+require('dotenv').config({ path: path.resolve(__dirname, '.env') });
+
+const sequelize = require('./config/database');
+const productRoutes = require('./routes/productRoutes');
+
+const app = express();
+const PORT = process.env.PORT || 5000;
+
+// Let Express read JSON request bodies
+app.use(express.json());
+
+// Simple test route to check if the server is alive
+app.get('/', (req, res) => {
+  res.json({ message: 'Jewellery API is running' });
+});
+
+// Product API routes
+app.use('/api/products', productRoutes);
+
+// Connect to MySQL, create tables if needed, then start the server
+async function startServer() {
+  try {
+    await sequelize.authenticate();
+    console.log('Connected to MySQL database.');
+
+    await sequelize.sync();
+    console.log('Database tables synced.');
+
+    app.listen(PORT, () => {
+      console.log(`Server is running at http://localhost:${PORT}`);
+    });
+  } catch (error) {
+    console.error('Failed to start server:', error.message);
+    process.exit(1);
+  }
+}
+
+startServer();
