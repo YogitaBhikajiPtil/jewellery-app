@@ -11,8 +11,18 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import { extractProductIdFromQr, fetchProductById } from './utils/qrParser';
+import {
+  calculateMetalTotals,
+  hasProductWithId,
+  removeProductById,
+} from './utils/productList';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL || '';
+
+function formatWeight(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? `${num.toFixed(3)} g` : `${value} g`;
+}
 
 function DetailRow({ label, value, capitalize = false }) {
   return (
@@ -23,20 +33,96 @@ function DetailRow({ label, value, capitalize = false }) {
   );
 }
 
+function MetalSummaryBox({ title, grossWeight, netWeight, count }) {
+  return (
+    <View style={styles.metalBox}>
+      <Text style={styles.metalBoxTitle}>
+        {title} ({count})
+      </Text>
+      <View style={styles.metalStatRow}>
+        <Text style={styles.metalStatLabel}>Gross</Text>
+        <Text style={styles.metalStatValue}>{grossWeight} g</Text>
+      </View>
+      <View style={styles.metalStatRow}>
+        <Text style={styles.metalStatLabel}>Net</Text>
+        <Text style={styles.metalStatValue}>{netWeight} g</Text>
+      </View>
+    </View>
+  );
+}
+
+function ProductCard({ product, onRemove }) {
+  const statusText = String(product?.status || 'available').toLowerCase();
+  const isAvailable = statusText === 'available';
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.productHeader}>
+        <Text style={styles.productName}>{product.name}</Text>
+        <View
+          style={[
+            styles.badge,
+            isAvailable ? styles.badgeAvailable : styles.badgeSold,
+          ]}
+        >
+          <Text
+            style={[
+              styles.badgeText,
+              isAvailable ? styles.badgeTextAvailable : styles.badgeTextSold,
+            ]}
+          >
+            {statusText}
+          </Text>
+        </View>
+      </View>
+
+      <DetailRow label="Metal" value={product.metal} capitalize />
+      <DetailRow label="Purity" value={product.purity} />
+      <DetailRow label="Gross Weight" value={formatWeight(product.grossWeight)} />
+      <DetailRow label="Net Weight" value={formatWeight(product.netWeight)} />
+      <DetailRow label="HUID" value={product.huid || 'Not provided'} />
+
+      <Pressable
+        style={styles.removeButton}
+        onPress={() => onRemove(product.id)}
+      >
+        <Text style={styles.removeButtonText}>Remove</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 export default function App() {
   const [permission, requestPermission] = useCameraPermissions();
-  const [scanned, setScanned] = useState(false);
+  const [isScanning, setIsScanning] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [product, setProduct] = useState(null);
-  const [errorMessage, setErrorMessage] = useState('');
+  const [products, setProducts] = useState([]);
+  const [notice, setNotice] = useState(null); // { type: 'error' | 'warning' | 'success', text: string }
   const isHandlingScanRef = useRef(false);
+
+  const totals = calculateMetalTotals(products);
 
   function handleScanAgain() {
     isHandlingScanRef.current = false;
-    setScanned(false);
     setLoading(false);
-    setProduct(null);
-    setErrorMessage('');
+    setNotice(null);
+    setIsScanning(true);
+  }
+
+  function handleOpenList() {
+    isHandlingScanRef.current = true;
+    setNotice(null);
+    setIsScanning(false);
+  }
+
+  function handleRemoveItem(productId) {
+    setProducts((prev) => removeProductById(prev, productId));
+    setNotice(null);
+  }
+
+  function handleClearList() {
+    setProducts([]);
+    setNotice(null);
   }
 
   async function handleBarcodeScanned({ data }) {
@@ -44,22 +130,47 @@ export default function App() {
       return;
     }
     isHandlingScanRef.current = true;
-    setScanned(true);
-    setErrorMessage('');
-    setProduct(null);
+    setIsScanning(false);
+    setNotice(null);
 
     const productId = extractProductIdFromQr(data);
     if (!productId) {
-      setErrorMessage('Wrong QR code. Please scan a valid jewellery QR code.');
+      setNotice({
+        type: 'error',
+        text: 'Wrong QR code. Please scan a valid jewellery QR code.',
+      });
+      return;
+    }
+
+    if (hasProductWithId(products, productId)) {
+      setNotice({
+        type: 'warning',
+        text: 'This product is already in your list.',
+      });
       return;
     }
 
     setLoading(true);
     try {
       const item = await fetchProductById(productId, API_URL);
-      setProduct(item);
+      let wasDuplicate = false;
+      setProducts((prev) => {
+        if (hasProductWithId(prev, item.id)) {
+          wasDuplicate = true;
+          return prev;
+        }
+        return [item, ...prev];
+      });
+      setNotice(
+        wasDuplicate
+          ? { type: 'warning', text: 'This product is already in your list.' }
+          : { type: 'success', text: `Added "${item.name}" to your list.` }
+      );
     } catch (error) {
-      setErrorMessage(error.message || 'Could not load product details.');
+      setNotice({
+        type: 'error',
+        text: error.message || 'Could not load product details.',
+      });
     } finally {
       setLoading(false);
     }
@@ -92,7 +203,7 @@ export default function App() {
     );
   }
 
-  if (!scanned) {
+  if (isScanning) {
     return (
       <SafeAreaView style={styles.cameraContainer}>
         <CameraView
@@ -104,6 +215,13 @@ export default function App() {
           <View style={styles.overlay}>
             <View style={styles.scanFrame} />
             <Text style={styles.scanHint}>Point your camera at a jewellery QR code</Text>
+            {products.length > 0 && (
+              <Pressable style={styles.viewListButton} onPress={handleOpenList}>
+                <Text style={styles.viewListButtonText}>
+                  View Scanned List ({products.length})
+                </Text>
+              </Pressable>
+            )}
           </View>
         </CameraView>
         <StatusBar style="light" />
@@ -121,57 +239,77 @@ export default function App() {
     );
   }
 
-  if (errorMessage) {
-    return (
-      <SafeAreaView style={styles.centeredContainer}>
-        <View style={styles.card}>
-          <Text style={styles.errorTitle}>Scan Problem</Text>
-          <Text style={styles.message}>{errorMessage}</Text>
-          <Pressable style={styles.button} onPress={handleScanAgain}>
-            <Text style={styles.buttonText}>Scan again</Text>
-          </Pressable>
-        </View>
-        <StatusBar style="dark" />
-      </SafeAreaView>
-    );
-  }
-
-  const statusText = String(product?.status || 'available').toLowerCase();
-  const isAvailable = statusText === 'available';
+  const noticeStyles = {
+    error: [styles.noticeBox, styles.noticeError],
+    warning: [styles.noticeBox, styles.noticeWarning],
+    success: [styles.noticeBox, styles.noticeSuccess],
+  };
+  const noticeTextStyles = {
+    error: styles.noticeTextError,
+    warning: styles.noticeTextWarning,
+    success: styles.noticeTextSuccess,
+  };
 
   return (
     <SafeAreaView style={styles.resultContainer}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        <View style={styles.card}>
-          <View style={styles.productHeader}>
-            <Text style={styles.productName}>{product.name}</Text>
-            <View
-              style={[
-                styles.badge,
-                isAvailable ? styles.badgeAvailable : styles.badgeSold,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.badgeText,
-                  isAvailable ? styles.badgeTextAvailable : styles.badgeTextSold,
-                ]}
-              >
-                {statusText}
-              </Text>
-            </View>
+        {notice && (
+          <View style={noticeStyles[notice.type]}>
+            <Text style={noticeTextStyles[notice.type]}>{notice.text}</Text>
           </View>
+        )}
 
-          <DetailRow label="Metal" value={product.metal} capitalize />
-          <DetailRow label="Purity" value={product.purity} />
-          <DetailRow label="Gross Weight" value={`${product.grossWeight} g`} />
-          <DetailRow label="Net Weight" value={`${product.netWeight} g`} />
-          <DetailRow label="HUID" value={product.huid || 'Not provided'} />
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Weight Totals</Text>
+          <View style={styles.totalsGrid}>
+            <MetalSummaryBox
+              title="Gold"
+              count={totals.gold.count}
+              grossWeight={totals.gold.grossWeight}
+              netWeight={totals.gold.netWeight}
+            />
+            <MetalSummaryBox
+              title="Silver"
+              count={totals.silver.count}
+              grossWeight={totals.silver.grossWeight}
+              netWeight={totals.silver.netWeight}
+            />
+          </View>
         </View>
 
-        <Pressable style={styles.button} onPress={handleScanAgain}>
-          <Text style={styles.buttonText}>Scan again</Text>
-        </Pressable>
+        <View style={styles.actionsRow}>
+          <Pressable style={[styles.button, styles.actionButton]} onPress={handleScanAgain}>
+            <Text style={styles.buttonText}>Scan again</Text>
+          </Pressable>
+          {products.length > 0 && (
+            <Pressable
+              style={[styles.clearButton, styles.actionButton]}
+              onPress={handleClearList}
+            >
+              <Text style={styles.clearButtonText}>Clear list</Text>
+            </Pressable>
+          )}
+        </View>
+
+        <Text style={styles.listHeading}>
+          Scanned Products ({products.length})
+        </Text>
+
+        {products.length === 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.emptyText}>
+              No products in your list yet. Tap &quot;Scan again&quot; to scan a QR code.
+            </Text>
+          </View>
+        ) : (
+          products.map((item) => (
+            <ProductCard
+              key={String(item.id)}
+              product={item}
+              onRemove={handleRemoveItem}
+            />
+          ))
+        )}
       </ScrollView>
       <StatusBar style="dark" />
     </SafeAreaView>
@@ -212,6 +350,18 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 10,
   },
+  viewListButton: {
+    marginTop: 18,
+    backgroundColor: '#8a6d3b',
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    borderRadius: 10,
+  },
+  viewListButtonText: {
+    color: '#ffffff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
   centeredContainer: {
     flex: 1,
     backgroundColor: '#f6f4ef',
@@ -224,33 +374,117 @@ const styles = StyleSheet.create({
     backgroundColor: '#f6f4ef',
   },
   scrollContent: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    padding: 20,
-    gap: 16,
+    padding: 16,
+    paddingBottom: 32,
+    gap: 14,
+  },
+  noticeBox: {
+    borderRadius: 12,
+    padding: 14,
+    borderWidth: 1,
+  },
+  noticeError: {
+    backgroundColor: '#fde8e8',
+    borderColor: '#f5bcbc',
+  },
+  noticeWarning: {
+    backgroundColor: '#fef5e7',
+    borderColor: '#f5d59c',
+  },
+  noticeSuccess: {
+    backgroundColor: '#e6f4ea',
+    borderColor: '#b7dfc2',
+  },
+  noticeTextError: {
+    color: '#a61b1b',
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  noticeTextWarning: {
+    color: '#8a5a00',
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  noticeTextSuccess: {
+    color: '#1e6f3d',
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'center',
   },
   card: {
     width: '100%',
     backgroundColor: '#ffffff',
     borderRadius: 16,
-    padding: 20,
+    padding: 18,
     shadowColor: '#000',
     shadowOpacity: 0.08,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
     elevation: 3,
+  },
+  sectionTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#2c2620',
+    marginBottom: 12,
+  },
+  totalsGrid: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  metalBox: {
+    flex: 1,
+    backgroundColor: '#faf8f3',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#ece6da',
+  },
+  metalBoxTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#2c2620',
+    marginBottom: 8,
+  },
+  metalStatRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 4,
+  },
+  metalStatLabel: {
+    fontSize: 13,
+    color: '#6b6257',
+  },
+  metalStatValue: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#2c2620',
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  actionButton: {
+    flex: 1,
+  },
+  listHeading: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#2c2620',
+    marginTop: 4,
+  },
+  emptyText: {
+    fontSize: 15,
+    color: '#6b6257',
+    textAlign: 'center',
+    lineHeight: 22,
   },
   title: {
     fontSize: 20,
     fontWeight: '700',
     color: '#2c2620',
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  errorTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#a61b1b',
     marginBottom: 8,
     textAlign: 'center',
   },
@@ -271,14 +505,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     gap: 12,
-    paddingBottom: 14,
+    paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#eee9df',
     marginBottom: 4,
   },
   productName: {
     flex: 1,
-    fontSize: 22,
+    fontSize: 19,
     fontWeight: '700',
     color: '#2c2620',
   },
@@ -308,17 +542,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 12,
+    paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#f2eee6',
     gap: 12,
   },
   label: {
-    fontSize: 15,
+    fontSize: 14,
     color: '#6b6257',
   },
   value: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '600',
     color: '#2c2620',
     textAlign: 'right',
@@ -330,13 +564,41 @@ const styles = StyleSheet.create({
   button: {
     backgroundColor: '#8a6d3b',
     paddingVertical: 14,
-    paddingHorizontal: 24,
+    paddingHorizontal: 20,
     borderRadius: 12,
     alignItems: 'center',
   },
   buttonText: {
     color: '#ffffff',
     fontSize: 16,
+    fontWeight: '700',
+  },
+  clearButton: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#d97b7b',
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  clearButtonText: {
+    color: '#a61b1b',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  removeButton: {
+    marginTop: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#e4d5d5',
+    backgroundColor: '#fdf6f6',
+    alignItems: 'center',
+  },
+  removeButtonText: {
+    color: '#a61b1b',
+    fontSize: 14,
     fontWeight: '700',
   },
 });
