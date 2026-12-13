@@ -1,6 +1,6 @@
 const express = require('express');
 const Product = require('../models/Product');
-const { parsePositiveIntId } = require('../utils/productHelper');
+const { parsePublicCode } = require('../utils/productHelper');
 
 const router = express.Router();
 
@@ -175,17 +175,17 @@ function renderProductPage(product) {
 </html>`;
 }
 
-// GET /p/:id - Mobile-friendly web page for a product
-router.get('/:id', async (req, res) => {
+// GET /p/:code - Public mobile-friendly web page for a product using its publicCode
+router.get('/:code', async (req, res) => {
   try {
-    const id = parsePositiveIntId(req.params.id);
-    if (!id) {
+    const code = parsePublicCode(req.params.code);
+    if (!code) {
       return res
         .status(400)
-        .send(renderMessagePage('Invalid Product Link', 'Product ID must be a positive whole number.'));
+        .send(renderMessagePage('Invalid Product Link', 'This jewellery product code is invalid.'));
     }
 
-    const product = await Product.findByPk(id);
+    const product = await Product.findOne({ where: { publicCode: code } });
     if (!product) {
       return res
         .status(404)

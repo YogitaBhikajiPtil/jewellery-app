@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -14,12 +14,13 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import {
-  extractProductIdFromQr,
-  fetchProductById,
+  extractProductCodeFromQr,
+  fetchProductByCode,
   loginStaff,
 } from './utils/qrParser';
 import {
   calculateMetalTotals,
+  hasProductWithCode,
   hasProductWithId,
   removeProductById,
 } from './utils/productList';
@@ -28,6 +29,7 @@ import {
   getAuthSession,
   saveAuthSession,
 } from './utils/authStorage';
+import ProductsScreen from './screens/ProductsScreen';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL || '';
 
@@ -115,6 +117,7 @@ export default function App() {
   const [loggingIn, setLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState('');
 
+  const [activeTab, setActiveTab] = useState('scan'); // 'scan' | 'products'
   const [isScanning, setIsScanning] = useState(true);
   const [loadingProduct, setLoadingProduct] = useState(false);
   const [products, setProducts] = useState([]);
@@ -142,6 +145,20 @@ export default function App() {
     };
   }, []);
 
+  const handleLogout = useCallback(async (expiredMessage = '') => {
+    await clearAuthSession();
+    isHandlingScanRef.current = false;
+    setAuthToken(null);
+    setStaffUsername('');
+    setPasswordInput('');
+    setProducts([]);
+    setNotice(null);
+    setLoadingProduct(false);
+    setIsScanning(true);
+    setActiveTab('scan');
+    setLoginError(typeof expiredMessage === 'string' ? expiredMessage : '');
+  }, []);
+
   async function handleLogin() {
     if (loggingIn) {
       return;
@@ -157,6 +174,7 @@ export default function App() {
       setPasswordInput('');
       isHandlingScanRef.current = false;
       setIsScanning(true);
+      setActiveTab('scan');
       setNotice(null);
     } catch (error) {
       setLoginError(error.message || 'Could not log in.');
@@ -165,18 +183,20 @@ export default function App() {
     }
   }
 
-  async function handleLogout(expiredMessage = '') {
-    await clearAuthSession();
-    isHandlingScanRef.current = false;
-    setAuthToken(null);
-    setStaffUsername('');
-    setPasswordInput('');
-    setProducts([]);
-    setNotice(null);
-    setLoadingProduct(false);
-    setIsScanning(true);
-    setLoginError(typeof expiredMessage === 'string' ? expiredMessage : '');
+  function handleSelectTab(tab) {
+    setActiveTab(tab);
+    if (tab === 'scan' && isScanning) {
+      isHandlingScanRef.current = false;
+    }
   }
+
+  const handleProductUpdatedFromManager = useCallback((updated) => {
+    setProducts((prev) =>
+      prev.map((item) =>
+        Number(item.id) === Number(updated.id) ? updated : item
+      )
+    );
+  }, []);
 
   function handleScanAgain() {
     isHandlingScanRef.current = false;
@@ -209,8 +229,8 @@ export default function App() {
     setIsScanning(false);
     setNotice(null);
 
-    const productId = extractProductIdFromQr(data);
-    if (!productId) {
+    const publicCode = extractProductCodeFromQr(data);
+    if (!publicCode) {
       setNotice({
         type: 'error',
         text: 'Wrong QR code. Please scan a valid jewellery QR code.',
@@ -218,7 +238,7 @@ export default function App() {
       return;
     }
 
-    if (hasProductWithId(products, productId)) {
+    if (hasProductWithCode(products, publicCode)) {
       setNotice({
         type: 'warning',
         text: 'This product is already in your list.',
@@ -228,10 +248,10 @@ export default function App() {
 
     setLoadingProduct(true);
     try {
-      const item = await fetchProductById(productId, API_URL, authToken);
+      const item = await fetchProductByCode(publicCode, API_URL, authToken);
       let wasDuplicate = false;
       setProducts((prev) => {
-        if (hasProductWithId(prev, item.id)) {
+        if (hasProductWithCode(prev, item.publicCode) || hasProductWithId(prev, item.id)) {
           wasDuplicate = true;
           return prev;
         }
@@ -276,7 +296,7 @@ export default function App() {
           <View style={styles.card}>
             <Text style={styles.title}>Staff Login</Text>
             <Text style={styles.loginSubtitle}>
-              Sign in with your staff account to scan jewellery items.
+              Sign in with your staff account to manage and scan jewellery items.
             </Text>
 
             {loginError ? (
@@ -327,87 +347,6 @@ export default function App() {
     );
   }
 
-  if (!permission) {
-    return (
-      <SafeAreaView style={styles.centeredContainer}>
-        <ActivityIndicator size="large" color="#8a6d3b" />
-        <Text style={styles.helperText}>Checking camera permission...</Text>
-        <StatusBar style="dark" />
-      </SafeAreaView>
-    );
-  }
-
-  if (!permission.granted) {
-    return (
-      <SafeAreaView style={styles.centeredContainer}>
-        <View style={styles.card}>
-          <Text style={styles.title}>Camera Access Needed</Text>
-          <Text style={styles.message}>
-            Please allow camera access so you can scan jewellery QR codes.
-          </Text>
-          <Pressable style={styles.button} onPress={requestPermission}>
-            <Text style={styles.buttonText}>Allow Camera</Text>
-          </Pressable>
-          <Pressable
-            style={[styles.logoutOutlineButton, styles.spacedTop]}
-            onPress={() => handleLogout()}
-          >
-            <Text style={styles.logoutOutlineText}>Log out</Text>
-          </Pressable>
-        </View>
-        <StatusBar style="dark" />
-      </SafeAreaView>
-    );
-  }
-
-  if (isScanning) {
-    return (
-      <SafeAreaView style={styles.cameraContainer}>
-        <CameraView
-          style={styles.camera}
-          facing="back"
-          barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-          onBarcodeScanned={handleBarcodeScanned}
-        >
-          <View style={styles.cameraTopBar}>
-            <Text style={styles.cameraStaffText}>
-              {staffUsername ? `Staff: ${staffUsername}` : 'Staff'}
-            </Text>
-            <Pressable
-              style={styles.cameraLogoutButton}
-              onPress={() => handleLogout()}
-            >
-              <Text style={styles.cameraLogoutText}>Log out</Text>
-            </Pressable>
-          </View>
-
-          <View style={styles.overlay}>
-            <View style={styles.scanFrame} />
-            <Text style={styles.scanHint}>Point your camera at a jewellery QR code</Text>
-            {products.length > 0 && (
-              <Pressable style={styles.viewListButton} onPress={handleOpenList}>
-                <Text style={styles.viewListButtonText}>
-                  View Scanned List ({products.length})
-                </Text>
-              </Pressable>
-            )}
-          </View>
-        </CameraView>
-        <StatusBar style="light" />
-      </SafeAreaView>
-    );
-  }
-
-  if (loadingProduct) {
-    return (
-      <SafeAreaView style={styles.centeredContainer}>
-        <ActivityIndicator size="large" color="#8a6d3b" />
-        <Text style={styles.helperText}>Loading product details...</Text>
-        <StatusBar style="dark" />
-      </SafeAreaView>
-    );
-  }
-
   const totals = calculateMetalTotals(products);
   const noticeStyles = {
     error: [styles.noticeBox, styles.noticeError],
@@ -420,20 +359,67 @@ export default function App() {
     success: styles.noticeTextSuccess,
   };
 
-  return (
-    <SafeAreaView style={styles.resultContainer}>
-      <View style={styles.topHeader}>
-        <Text style={styles.staffBadgeText}>
-          {staffUsername ? `Logged in as ${staffUsername}` : 'Logged in'}
-        </Text>
-        <Pressable
-          style={styles.logoutOutlineButton}
-          onPress={() => handleLogout()}
-        >
-          <Text style={styles.logoutOutlineText}>Log out</Text>
-        </Pressable>
-      </View>
+  function renderScannerTab() {
+    if (!permission) {
+      return (
+        <View style={styles.centeredBody}>
+          <ActivityIndicator size="large" color="#8a6d3b" />
+          <Text style={styles.helperText}>Checking camera permission...</Text>
+        </View>
+      );
+    }
 
+    if (!permission.granted) {
+      return (
+        <View style={styles.centeredBody}>
+          <View style={styles.card}>
+            <Text style={styles.title}>Camera Access Needed</Text>
+            <Text style={styles.message}>
+              Please allow camera access so you can scan jewellery QR codes.
+            </Text>
+            <Pressable style={styles.button} onPress={requestPermission}>
+              <Text style={styles.buttonText}>Allow Camera</Text>
+            </Pressable>
+          </View>
+        </View>
+      );
+    }
+
+    if (isScanning) {
+      return (
+        <View style={styles.cameraWrap}>
+          <CameraView
+            style={styles.camera}
+            facing="back"
+            barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+            onBarcodeScanned={handleBarcodeScanned}
+          >
+            <View style={styles.overlay}>
+              <View style={styles.scanFrame} />
+              <Text style={styles.scanHint}>Point your camera at a jewellery QR code</Text>
+              {products.length > 0 && (
+                <Pressable style={styles.viewListButton} onPress={handleOpenList}>
+                  <Text style={styles.viewListButtonText}>
+                    View Scanned List ({products.length})
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          </CameraView>
+        </View>
+      );
+    }
+
+    if (loadingProduct) {
+      return (
+        <View style={styles.centeredBody}>
+          <ActivityIndicator size="large" color="#8a6d3b" />
+          <Text style={styles.helperText}>Loading product details...</Text>
+        </View>
+      );
+    }
+
+    return (
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {notice && (
           <View style={noticeStyles[notice.type]}>
@@ -493,6 +479,66 @@ export default function App() {
           ))
         )}
       </ScrollView>
+    );
+  }
+
+  return (
+    <SafeAreaView style={styles.resultContainer}>
+      <View style={styles.topHeader}>
+        <Text style={styles.staffBadgeText}>
+          {staffUsername ? `Staff: ${staffUsername}` : 'Staff'}
+        </Text>
+        <Pressable
+          style={styles.logoutOutlineButton}
+          onPress={() => handleLogout()}
+        >
+          <Text style={styles.logoutOutlineText}>Log out</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.tabBar}>
+        <Pressable
+          style={[styles.tabButton, activeTab === 'scan' && styles.tabButtonActive]}
+          onPress={() => handleSelectTab('scan')}
+        >
+          <Text
+            style={[
+              styles.tabButtonText,
+              activeTab === 'scan' && styles.tabButtonTextActive,
+            ]}
+          >
+            Scan QR
+          </Text>
+        </Pressable>
+
+        <Pressable
+          style={[styles.tabButton, activeTab === 'products' && styles.tabButtonActive]}
+          onPress={() => handleSelectTab('products')}
+        >
+          <Text
+            style={[
+              styles.tabButtonText,
+              activeTab === 'products' && styles.tabButtonTextActive,
+            ]}
+          >
+            Products
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.contentArea}>
+        {activeTab === 'scan' ? (
+          renderScannerTab()
+        ) : (
+          <ProductsScreen
+            apiUrl={API_URL}
+            authToken={authToken}
+            onAuthExpired={handleLogout}
+            onProductUpdated={handleProductUpdatedFromManager}
+          />
+        )}
+      </View>
+
       <StatusBar style="dark" />
     </SafeAreaView>
   );
@@ -538,39 +584,12 @@ const styles = StyleSheet.create({
   buttonDisabled: {
     opacity: 0.7,
   },
-  cameraContainer: {
+  cameraWrap: {
     flex: 1,
     backgroundColor: '#000',
   },
   camera: {
     flex: 1,
-  },
-  cameraTopBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 10,
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
-  },
-  cameraStaffText: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  cameraLogoutButton: {
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.45)',
-  },
-  cameraLogoutText: {
-    color: '#ffffff',
-    fontSize: 13,
-    fontWeight: '700',
   },
   overlay: {
     flex: 1,
@@ -617,6 +636,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 20,
   },
+  centeredBody: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
   resultContainer: {
     flex: 1,
     backgroundColor: '#f6f4ef',
@@ -626,7 +651,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 10,
     backgroundColor: '#ffffff',
     borderBottomWidth: 1,
     borderBottomColor: '#ece6da',
@@ -638,7 +663,7 @@ const styles = StyleSheet.create({
   },
   logoutOutlineButton: {
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#d97b7b',
@@ -650,8 +675,36 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
   },
-  spacedTop: {
-    marginTop: 10,
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#ffffff',
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+    paddingTop: 8,
+    gap: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#ece6da',
+  },
+  tabButton: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#f6f4ef',
+    alignItems: 'center',
+  },
+  tabButtonActive: {
+    backgroundColor: '#8a6d3b',
+  },
+  tabButtonText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#4a4138',
+  },
+  tabButtonTextActive: {
+    color: '#ffffff',
+  },
+  contentArea: {
+    flex: 1,
   },
   scrollContent: {
     padding: 16,

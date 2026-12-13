@@ -3,11 +3,24 @@ const express = require('express');
 require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 
 const sequelize = require('./config/database');
+const { ensurePublicCodeColumnAndBackfill } = require('./utils/migratePublicCode');
 const authRoutes = require('./routes/authRoutes');
 const productRoutes = require('./routes/productRoutes');
 const pageRoutes = require('./routes/pageRoutes');
 
+
+
+
 const app = express();
+
+app.use((req, res, next) => {
+  res.on('finish', () => {
+    console.log(req.method, req.originalUrl, res.statusCode);
+  });
+  next();
+});
+
+
 const PORT = process.env.PORT || 5000;
 
 // Let Express read JSON request bodies
@@ -34,6 +47,7 @@ async function startServer() {
     console.log('Connected to MySQL database.');
 
     await sequelize.sync();
+    await ensurePublicCodeColumnAndBackfill();
     console.log('Database tables synced.');
 
     app.listen(PORT, () => {

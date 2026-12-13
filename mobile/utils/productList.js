@@ -15,6 +15,17 @@ export function hasProductWithId(products, productId) {
 }
 
 /**
+ * Check if a product with the given publicCode is already in the list.
+ */
+export function hasProductWithCode(products, publicCode) {
+  const target = String(publicCode || '').trim();
+  if (!target) {
+    return false;
+  }
+  return products.some((item) => String(item.publicCode || '') === target);
+}
+
+/**
  * Remove one product from the list by its ID.
  */
 export function removeProductById(products, productId) {

@@ -27,7 +27,8 @@
           "cameraPermission": "Allow this app to use the camera to scan jewellery QR codes."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-sharing"
     ]
   }
 }

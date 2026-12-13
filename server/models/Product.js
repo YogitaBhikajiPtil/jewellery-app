@@ -1,9 +1,16 @@
 const { DataTypes } = require('sequelize');
 const sequelize = require('../config/database');
+const { generatePublicCode } = require('../utils/productHelper');
 
 const Product = sequelize.define(
   'Product',
   {
+    publicCode: {
+      type: DataTypes.STRING(32),
+      allowNull: false,
+      unique: true,
+      defaultValue: () => generatePublicCode(),
+    },
     name: {
       type: DataTypes.STRING,
       allowNull: false,
