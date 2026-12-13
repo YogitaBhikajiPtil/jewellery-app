@@ -33,22 +33,21 @@ export function extractProductIdFromQr(qrText) {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-/**
- * Fetch product details from GET /api/products/:id with a timeout.
- * Throws a simple error message if there is no internet or the product cannot be loaded.
- */
-export async function fetchProductById(id, apiBaseUrl) {
+function getCleanApiUrl(apiBaseUrl) {
   const cleanBaseUrl = String(apiBaseUrl || '').trim().replace(/\/+$/, '');
   if (!cleanBaseUrl) {
     throw new Error('Server link is missing. Check EXPO_PUBLIC_API_URL in mobile/.env.');
   }
+  return cleanBaseUrl;
+}
 
+async function fetchWithTimeout(url, options = {}) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-  let response;
   try {
-    response = await fetch(`${cleanBaseUrl}/api/products/${id}`, {
+    return await fetch(url, {
+      ...options,
       signal: controller.signal,
     });
   } catch {
@@ -57,6 +56,65 @@ export async function fetchProductById(id, apiBaseUrl) {
     );
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Log in a staff user via POST /api/auth/login and return { token, staff }.
+ */
+export async function loginStaff(username, password, apiBaseUrl) {
+  const cleanBaseUrl = getCleanApiUrl(apiBaseUrl);
+  const cleanUsername = String(username || '').trim();
+  const cleanPassword = String(password || '');
+
+  if (!cleanUsername || !cleanPassword) {
+    throw new Error('Please enter both username and password.');
+  }
+
+  const response = await fetchWithTimeout(`${cleanBaseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: cleanUsername,
+      password: cleanPassword,
+    }),
+  });
+
+  if (response.status === 400 || response.status === 401) {
+    throw new Error('Invalid username or password.');
+  }
+
+  if (!response.ok) {
+    throw new Error('Login failed. Please try again.');
+  }
+
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error('The server returned an unexpected response.');
+  }
+
+  if (!data || typeof data.token !== 'string' || !data.token) {
+    throw new Error('Login response is missing a token.');
+  }
+
+  return data;
+}
+
+/**
+ * Fetch product details from GET /api/products/:id using the staff JWT token.
+ */
+export async function fetchProductById(id, apiBaseUrl, token) {
+  const cleanBaseUrl = getCleanApiUrl(apiBaseUrl);
+  const response = await fetchWithTimeout(`${cleanBaseUrl}/api/products/${id}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+
+  if (response.status === 401) {
+    const authError = new Error('Your login session expired. Please log in again.');
+    authError.isAuthError = true;
+    throw authError;
   }
 
   if (response.status === 404) {

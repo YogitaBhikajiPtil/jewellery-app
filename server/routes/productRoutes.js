@@ -2,12 +2,13 @@ const express = require('express');
 const QRCode = require('qrcode');
 const { ValidationError } = require('sequelize');
 const Product = require('../models/Product');
+const requireAuth = require('../middleware/authMiddleware');
 const { parsePositiveIntId, getProductPublicUrl } = require('../utils/productHelper');
 
 const router = express.Router();
 
-// POST /api/products - Add a new product
-router.post('/', async (req, res) => {
+// POST /api/products - Add a new product (logged-in staff only)
+router.post('/', requireAuth, async (req, res) => {
   try {
     const { name, metal, purity, grossWeight, netWeight, huid, status } = req.body || {};
 
@@ -63,8 +64,8 @@ router.get('/:id/qr', async (req, res) => {
   }
 });
 
-// GET /api/products/:id - Get a single product by its ID
-router.get('/:id', async (req, res) => {
+// GET /api/products/:id - Get a single product by its ID (logged-in staff only)
+router.get('/:id', requireAuth, async (req, res) => {
   try {
     const id = parsePositiveIntId(req.params.id);
     if (!id) {

@@ -1,21 +1,33 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
-import { extractProductIdFromQr, fetchProductById } from './utils/qrParser';
+import {
+  extractProductIdFromQr,
+  fetchProductById,
+  loginStaff,
+} from './utils/qrParser';
 import {
   calculateMetalTotals,
   hasProductWithId,
   removeProductById,
 } from './utils/productList';
+import {
+  clearAuthSession,
+  getAuthSession,
+  saveAuthSession,
+} from './utils/authStorage';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL || '';
 
@@ -94,17 +106,81 @@ function ProductCard({ product, onRemove }) {
 
 export default function App() {
   const [permission, requestPermission] = useCameraPermissions();
+
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [authToken, setAuthToken] = useState(null);
+  const [staffUsername, setStaffUsername] = useState('');
+  const [usernameInput, setUsernameInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
   const [isScanning, setIsScanning] = useState(true);
-  const [loading, setLoading] = useState(false);
+  const [loadingProduct, setLoadingProduct] = useState(false);
   const [products, setProducts] = useState([]);
-  const [notice, setNotice] = useState(null); // { type: 'error' | 'warning' | 'success', text: string }
+  const [notice, setNotice] = useState(null);
   const isHandlingScanRef = useRef(false);
 
-  const totals = calculateMetalTotals(products);
+  useEffect(() => {
+    let active = true;
+    async function loadSession() {
+      try {
+        const session = await getAuthSession();
+        if (active && session.token) {
+          setAuthToken(session.token);
+          setStaffUsername(session.username);
+        }
+      } finally {
+        if (active) {
+          setCheckingAuth(false);
+        }
+      }
+    }
+    loadSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleLogin() {
+    if (loggingIn) {
+      return;
+    }
+    setLoginError('');
+    setLoggingIn(true);
+    try {
+      const result = await loginStaff(usernameInput, passwordInput, API_URL);
+      const savedUsername = result.staff?.username || usernameInput.trim();
+      await saveAuthSession(result.token, savedUsername);
+      setAuthToken(result.token);
+      setStaffUsername(savedUsername);
+      setPasswordInput('');
+      isHandlingScanRef.current = false;
+      setIsScanning(true);
+      setNotice(null);
+    } catch (error) {
+      setLoginError(error.message || 'Could not log in.');
+    } finally {
+      setLoggingIn(false);
+    }
+  }
+
+  async function handleLogout(expiredMessage = '') {
+    await clearAuthSession();
+    isHandlingScanRef.current = false;
+    setAuthToken(null);
+    setStaffUsername('');
+    setPasswordInput('');
+    setProducts([]);
+    setNotice(null);
+    setLoadingProduct(false);
+    setIsScanning(true);
+    setLoginError(typeof expiredMessage === 'string' ? expiredMessage : '');
+  }
 
   function handleScanAgain() {
     isHandlingScanRef.current = false;
-    setLoading(false);
+    setLoadingProduct(false);
     setNotice(null);
     setIsScanning(true);
   }
@@ -150,9 +226,9 @@ export default function App() {
       return;
     }
 
-    setLoading(true);
+    setLoadingProduct(true);
     try {
-      const item = await fetchProductById(productId, API_URL);
+      const item = await fetchProductById(productId, API_URL, authToken);
       let wasDuplicate = false;
       setProducts((prev) => {
         if (hasProductWithId(prev, item.id)) {
@@ -167,13 +243,88 @@ export default function App() {
           : { type: 'success', text: `Added "${item.name}" to your list.` }
       );
     } catch (error) {
+      if (error.isAuthError) {
+        await handleLogout(error.message);
+        return;
+      }
       setNotice({
         type: 'error',
         text: error.message || 'Could not load product details.',
       });
     } finally {
-      setLoading(false);
+      setLoadingProduct(false);
     }
+  }
+
+  if (checkingAuth) {
+    return (
+      <SafeAreaView style={styles.centeredContainer}>
+        <ActivityIndicator size="large" color="#8a6d3b" />
+        <Text style={styles.helperText}>Checking login...</Text>
+        <StatusBar style="dark" />
+      </SafeAreaView>
+    );
+  }
+
+  if (!authToken) {
+    return (
+      <SafeAreaView style={styles.loginContainer}>
+        <KeyboardAvoidingView
+          style={styles.loginInner}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.card}>
+            <Text style={styles.title}>Staff Login</Text>
+            <Text style={styles.loginSubtitle}>
+              Sign in with your staff account to scan jewellery items.
+            </Text>
+
+            {loginError ? (
+              <View style={[styles.noticeBox, styles.noticeError, styles.loginErrorBox]}>
+                <Text style={styles.noticeTextError}>{loginError}</Text>
+              </View>
+            ) : null}
+
+            <Text style={styles.inputLabel}>Username</Text>
+            <TextInput
+              style={styles.input}
+              value={usernameInput}
+              onChangeText={setUsernameInput}
+              placeholder="Enter username"
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!loggingIn}
+            />
+
+            <Text style={styles.inputLabel}>Password</Text>
+            <TextInput
+              style={styles.input}
+              value={passwordInput}
+              onChangeText={setPasswordInput}
+              placeholder="Enter password"
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!loggingIn}
+              onSubmitEditing={handleLogin}
+            />
+
+            <Pressable
+              style={[styles.button, loggingIn && styles.buttonDisabled]}
+              onPress={handleLogin}
+              disabled={loggingIn}
+            >
+              {loggingIn ? (
+                <ActivityIndicator color="#ffffff" />
+              ) : (
+                <Text style={styles.buttonText}>Log in</Text>
+              )}
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+        <StatusBar style="dark" />
+      </SafeAreaView>
+    );
   }
 
   if (!permission) {
@@ -197,6 +348,12 @@ export default function App() {
           <Pressable style={styles.button} onPress={requestPermission}>
             <Text style={styles.buttonText}>Allow Camera</Text>
           </Pressable>
+          <Pressable
+            style={[styles.logoutOutlineButton, styles.spacedTop]}
+            onPress={() => handleLogout()}
+          >
+            <Text style={styles.logoutOutlineText}>Log out</Text>
+          </Pressable>
         </View>
         <StatusBar style="dark" />
       </SafeAreaView>
@@ -212,6 +369,18 @@ export default function App() {
           barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
           onBarcodeScanned={handleBarcodeScanned}
         >
+          <View style={styles.cameraTopBar}>
+            <Text style={styles.cameraStaffText}>
+              {staffUsername ? `Staff: ${staffUsername}` : 'Staff'}
+            </Text>
+            <Pressable
+              style={styles.cameraLogoutButton}
+              onPress={() => handleLogout()}
+            >
+              <Text style={styles.cameraLogoutText}>Log out</Text>
+            </Pressable>
+          </View>
+
           <View style={styles.overlay}>
             <View style={styles.scanFrame} />
             <Text style={styles.scanHint}>Point your camera at a jewellery QR code</Text>
@@ -229,7 +398,7 @@ export default function App() {
     );
   }
 
-  if (loading) {
+  if (loadingProduct) {
     return (
       <SafeAreaView style={styles.centeredContainer}>
         <ActivityIndicator size="large" color="#8a6d3b" />
@@ -239,6 +408,7 @@ export default function App() {
     );
   }
 
+  const totals = calculateMetalTotals(products);
   const noticeStyles = {
     error: [styles.noticeBox, styles.noticeError],
     warning: [styles.noticeBox, styles.noticeWarning],
@@ -252,6 +422,18 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.resultContainer}>
+      <View style={styles.topHeader}>
+        <Text style={styles.staffBadgeText}>
+          {staffUsername ? `Logged in as ${staffUsername}` : 'Logged in'}
+        </Text>
+        <Pressable
+          style={styles.logoutOutlineButton}
+          onPress={() => handleLogout()}
+        >
+          <Text style={styles.logoutOutlineText}>Log out</Text>
+        </Pressable>
+      </View>
+
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {notice && (
           <View style={noticeStyles[notice.type]}>
@@ -317,12 +499,78 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  loginContainer: {
+    flex: 1,
+    backgroundColor: '#f6f4ef',
+  },
+  loginInner: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 20,
+  },
+  loginSubtitle: {
+    fontSize: 14,
+    color: '#6b6257',
+    textAlign: 'center',
+    marginBottom: 18,
+    lineHeight: 20,
+  },
+  loginErrorBox: {
+    marginBottom: 14,
+  },
+  inputLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2c2620',
+    marginBottom: 6,
+  },
+  input: {
+    borderWidth: 1,
+    borderColor: '#ddd5c7',
+    backgroundColor: '#faf8f3',
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 15,
+    color: '#2c2620',
+    marginBottom: 14,
+  },
+  buttonDisabled: {
+    opacity: 0.7,
+  },
   cameraContainer: {
     flex: 1,
     backgroundColor: '#000',
   },
   camera: {
     flex: 1,
+  },
+  cameraTopBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 10,
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+  },
+  cameraStaffText: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  cameraLogoutButton: {
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.45)',
+  },
+  cameraLogoutText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
   },
   overlay: {
     flex: 1,
@@ -372,6 +620,38 @@ const styles = StyleSheet.create({
   resultContainer: {
     flex: 1,
     backgroundColor: '#f6f4ef',
+  },
+  topHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: '#ffffff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#ece6da',
+  },
+  staffBadgeText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2c2620',
+  },
+  logoutOutlineButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#d97b7b',
+    backgroundColor: '#fdf6f6',
+    alignItems: 'center',
+  },
+  logoutOutlineText: {
+    color: '#a61b1b',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  spacedTop: {
+    marginTop: 10,
   },
   scrollContent: {
     padding: 16,
@@ -482,7 +762,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   title: {
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: '700',
     color: '#2c2620',
     marginBottom: 8,

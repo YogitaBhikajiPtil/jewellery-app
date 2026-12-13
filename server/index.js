@@ -3,6 +3,7 @@ const express = require('express');
 require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 
 const sequelize = require('./config/database');
+const authRoutes = require('./routes/authRoutes');
 const productRoutes = require('./routes/productRoutes');
 const pageRoutes = require('./routes/pageRoutes');
 
@@ -16,6 +17,9 @@ app.use(express.json());
 app.get('/', (req, res) => {
   res.json({ message: 'Jewellery API is running' });
 });
+
+// Staff authentication routes (login only, no public sign-up)
+app.use('/api/auth', authRoutes);
 
 // Product API routes
 app.use('/api/products', productRoutes);
